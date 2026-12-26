@@ -116,14 +116,19 @@ grab_port (MMPlugin     *self,
 MM_PLUGIN_NAMED_CREATOR_SCOPE MMPlugin *
 mm_plugin_create_samsung_sit (void)
 {
-    static const gchar *subsystems[] = { "wwan", "net", NULL };
-    static const gchar *drivers[] = { "s5300-modem", "s5xxx-modem", NULL };
+    /* "cpif" is the vendor kernel transport: it exposes the SIT control
+     * channel as /dev/umts_ipcN in its own subsystem and the packet netdevs
+     * as rmnet* net devices, both virtual and driverless. The mainline wwan
+     * entries stay so this plugin keeps working on the s5300-modem driver.
+     * No ALLOWED_DRIVERS: neither transport gives MM a driver name to match
+     * on the vendor kernel, and the driverless-port check in mm-plugin.c then
+     * drops the port before this plugin can look for its SIT channel. */
+    static const gchar *subsystems[] = { "cpif", "wwan", "net", NULL };
 
     return MM_PLUGIN (
         g_object_new (MM_TYPE_PLUGIN_SAMSUNG_SIT,
                       MM_PLUGIN_NAME,               MM_MODULE_NAME,
                       MM_PLUGIN_ALLOWED_SUBSYSTEMS, subsystems,
-                      MM_PLUGIN_ALLOWED_DRIVERS,    drivers,
                       MM_PLUGIN_ALLOWED_AT,         TRUE,
                       NULL));
 }

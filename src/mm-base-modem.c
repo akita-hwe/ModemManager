@@ -426,7 +426,11 @@ base_modem_internal_grab_port (MMBaseModem         *self,
 #endif
     else if (g_str_equal (subsys, "virtual"))
         port = base_modem_create_virtual_port (self, name);
-    else if (g_str_equal (subsys, "wwan"))
+    else if (g_str_equal (subsys, "wwan") || g_str_equal (subsys, "cpif"))
+        /* The vendor `cpif` transport exposes the same SIT channel on its own
+         * subsystem (/dev/umts_ipcN). The port object it yields is the same
+         * plain SIT-typed MMPort as on a wwan port; the SIT client opens the
+         * node itself. */
         port = MM_BASE_MODEM_GET_CLASS (self)->create_wwan_port (self, name, ptype);
 
     if (!port) {

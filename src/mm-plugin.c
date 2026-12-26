@@ -294,10 +294,19 @@ apply_pre_probing_filters (MMPlugin       *self,
                    virtual_drivers :
                    mm_device_get_drivers (device));
 
-        /* If error retrieving driver: unsupported */
+        /* No driver name at all: this is a virtual vendor node (the cpif
+         * /dev/umts_ipc* ports and their rmnet netdevs are created through
+         * class_create() and have no driver symlink). Only a plugin that
+         * restricts drivers needs one; for the rest the driver checks below
+         * are moot and the port must not be dropped here. */
         if (!drivers) {
-            mm_obj_dbg (self, "port %s filtered as couldn't retrieve drivers", mm_kernel_device_get_name (port));
-            return TRUE;
+            static const gchar *no_drivers[] = { NULL };
+
+            if (self->priv->drivers || self->priv->forbidden_drivers) {
+                mm_obj_dbg (self, "port %s filtered as couldn't retrieve drivers", mm_kernel_device_get_name (port));
+                return TRUE;
+            }
+            drivers = no_drivers;
         }
 
         /* Filtering by allowed drivers */
@@ -753,6 +762,15 @@ static const MMStringUintMap subsys_flags_map[] = {
     { "usbmisc", MM_PORT_PROBE_QMI | MM_PORT_PROBE_MBIM | MM_PORT_PROBE_AT },
     { "rpmsg",   MM_PORT_PROBE_AT | MM_PORT_PROBE_QMI },
     { "wwan",    MM_PORT_PROBE_QMI | MM_PORT_PROBE_MBIM | MM_PORT_PROBE_AT | MM_PORT_PROBE_QCDM },
+    /* Vendor `cpif` transport: the SIT channel is identified by the udev
+     * ID_MM_PORT_TYPE_SIT tag and probing it would write on the CP link, which
+     * mm_port_probe_run() refuses to do for SIT ports. Some non-zero flag is
+     * still needed here: with an all-zero mask mm_plugin_supports_port()
+     * defers the port until 'suggested' and nothing ever suggests it, leaving
+     * the modem device half-probed forever. AT resolves to "not AT" in
+     * mm_port_probe_run() because the SIT hint sets every result type to
+     * FALSE, so the probe completes without touching the port. */
+    { "cpif",    MM_PORT_PROBE_AT },
 #if defined WITH_QRTR
     { "qrtr",    MM_PORT_PROBE_QMI },
 #endif

@@ -75,6 +75,9 @@ struct _MMBroadbandModemSamsungSitPrivate {
      * change while the CP is up, and three loaders want it. */
     MMSitNetworkGenerations  radio_capability;
     gboolean                 radio_capability_valid;
+    /* Deferred re-read of the call list after CALL_STATE_CHANGED. */
+    guint                    call_reload_id;
+    guint                    call_reload_left;
 };
 
 typedef struct {
@@ -1203,6 +1206,19 @@ setup_sim_hot_swap (MMIfaceModem *iface, GAsyncReadyCallback callback, gpointer 
     g_task_return_boolean (task, TRUE);
 }
 
+static gboolean
+call_reload_timeout (MMBroadbandModemSamsungSit *self)
+{
+    self->priv->call_reload_id = 0;
+    mm_iface_modem_voice_reload_all_calls (MM_IFACE_MODEM_VOICE (self), NULL, NULL);
+    if (self->priv->call_reload_left > 0) {
+        self->priv->call_reload_left--;
+        self->priv->call_reload_id =
+            g_timeout_add (600, (GSourceFunc) call_reload_timeout, self);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void
 sit_indication (MMSitClient              *client,
                 const MMSitMessage       *message,
@@ -1216,11 +1232,19 @@ sit_indication (MMSitClient              *client,
     if (message->id == MM_SIT_MESSAGE_DATA_CALL_LIST_CHANGED)
         handle_data_call_list_changed (self, message);
 
-    if (message->id == MM_SIT_MESSAGE_CALL_STATE_CHANGED) {
+    if (message->id == MM_SIT_MESSAGE_CALL_STATE_CHANGED ||
+        message->id == 0x000a) {
         /* Empty poke -- the state is not in the indication, so re-read the
-         * list and let the voice interface diff it against its call objects. */
-        mm_obj_dbg (self, "SIT call state changed; reloading call list");
-        mm_iface_modem_voice_reload_all_calls (MM_IFACE_MODEM_VOICE (self), NULL, NULL);
+         * list and let the voice interface diff it against its call objects.
+         * Do not query immediately: at poke time the new record is not in
+         * GET_CALL_LIST yet, and the premature query leaves an incoming call
+         * unreported (the CP does not poke again). Wait, then read twice. */
+        mm_obj_dbg (self, "SIT call state changed; scheduling call list reload");
+        if (self->priv->call_reload_id)
+            g_source_remove (self->priv->call_reload_id);
+        self->priv->call_reload_left = 1;
+        self->priv->call_reload_id =
+            g_timeout_add (400, (GSourceFunc) call_reload_timeout, self);
     }
 
     if (message->id == MM_SIT_MESSAGE_NEW_SMS ||
@@ -1534,6 +1558,33 @@ compare_sit_ports (gconstpointer a,
                       mm_port_get_device (MM_PORT ((gpointer) b)));
 }
 
+/* Does this control node belong to the requested logical stack?
+ *
+ * Mainline names the ports wwan0sitN, so the stack is the trailing digit.
+ * The vendor cpif transport names the same channel /dev/umts_ipcN, where the
+ * digit also selects the stack. Compare the trailing decimal number instead
+ * of a fixed 'sitN' suffix so both transports work, and reject names without
+ * a trailing number rather than silently picking stack 0. */
+static gboolean
+sit_device_matches_stack (const gchar *device,
+                          gint         stack)
+{
+    const gchar *p;
+    guint64      index;
+
+    if (!device || !device[0])
+        return FALSE;
+
+    p = device + strlen (device);
+    while (p > device && g_ascii_isdigit (p[-1]))
+        p--;
+    if (p == device + strlen (device))
+        return FALSE;
+
+    index = g_ascii_strtoull (p, NULL, 10);
+    return (index == (guint64) stack);
+}
+
 MMSitClient *
 mm_broadband_modem_samsung_sit_peek_client (MMBroadbandModemSamsungSit  *self,
                                              GError                     **error)
@@ -1558,10 +1609,9 @@ mm_broadband_modem_samsung_sit_peek_client (MMBroadbandModemSamsungSit  *self,
     ports = g_list_sort (ports, compare_sit_ports);
     if (self->priv->logical_stack >= 0) {
         MMPort *port = MM_PORT (ports->data);
-        g_autofree gchar *expected_suffix = g_strdup_printf ("sit%d", self->priv->logical_stack);
 
         if (g_list_length (ports) != 1 ||
-            !g_str_has_suffix (mm_port_get_device (port), expected_suffix)) {
+            !sit_device_matches_stack (mm_port_get_device (port), self->priv->logical_stack)) {
             g_set_error_literal (error, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
                                  "DSDS modem must own exactly its configured SIT port");
             g_list_free_full (ports, g_object_unref);
@@ -5425,6 +5475,10 @@ dispose (GObject *object)
     if (self->priv->reject_retry_id) {
         g_source_remove (self->priv->reject_retry_id);
         self->priv->reject_retry_id = 0;
+    }
+    if (self->priv->call_reload_id) {
+        g_source_remove (self->priv->call_reload_id);
+        self->priv->call_reload_id = 0;
     }
     g_clear_object (&self->priv->initial_eps_bearer_settings);
     g_clear_object (&self->priv->ims);

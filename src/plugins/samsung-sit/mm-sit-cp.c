@@ -64,32 +64,43 @@ mm_sit_cp_get (const gchar *physdev, const gchar *device,
     g_autoptr(MMSitClient) second = NULL;
     MMSitClient **clients[2] = { &first, &second };
     g_autofree gchar *prefix = NULL;
-    const gchar *suffix = g_strrstr (device, "sit");
+    g_autofree gchar *key = NULL;
+    gsize len;
     MMSitCp *self;
     guint i;
 
-    if (!physdev || !suffix ||
-        (g_strcmp0 (suffix, "sit0") && g_strcmp0 (suffix, "sit1"))) {
+    /* The logical stack is the trailing digit of the control node name: the
+     * mainline transport names the ports wwan0sit0/wwan0sit1, the vendor cpif
+     * transport /dev/umts_ipc0/umts_ipc1. Derive the sibling node by replacing
+     * that digit instead of appending "sitN", so both transports work. */
+    len = device ? strlen (device) : 0;
+    if (len < 2 || (device[len - 1] != '0' && device[len - 1] != '1')) {
         g_set_error_literal (error, MM_CORE_ERROR, MM_CORE_ERROR_INVALID_ARGS,
-                             "DSDS requires a physical CP path and two numbered SIT ports");
+                             "DSDS requires two control ports named by stack index");
         return NULL;
     }
+    prefix = g_strndup (device, len - 1);
+
+    /* The CP object is shared by both stacks of one modem. On the mainline
+     * transport that identity is the parent device's sysfs path. The cpif
+     * nodes are virtual and have no parent device, so fall back to the node
+     * prefix they have in common. */
+    key = g_strdup (physdev ? physdev : prefix);
     if (!instances)
         instances = g_hash_table_new (g_str_hash, g_str_equal);
-    self = g_hash_table_lookup (instances, physdev);
+    self = g_hash_table_lookup (instances, key);
     if (self)
         return g_object_ref (self);
 
-    prefix = g_strndup (device, suffix - device);
     for (i = 0; i < 2; i++) {
-        g_autofree gchar *name = g_strdup_printf ("%ssit%u", prefix, i);
+        g_autofree gchar *name = g_strdup_printf ("%s%u", prefix, i);
 
         *clients[i] = use_proxy ? mm_sit_client_new_proxy (name) : mm_sit_client_new (name);
         if (!mm_sit_client_open (*clients[i], error))
             return NULL;
     }
     self = mm_sit_cp_new (first, second);
-    self->physdev = g_strdup (physdev);
+    self->physdev = g_steal_pointer (&key);
     g_hash_table_insert (instances, self->physdev, self);
     return self;
 }
