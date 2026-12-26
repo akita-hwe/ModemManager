@@ -1973,6 +1973,23 @@ mm_sit_request_new_get_facility_lock (guint16 token,
     return finish_build (status, buffer, len, NULL);
 }
 
+GByteArray *
+mm_sit_request_new_verify_sim_pin1 (guint16      token,
+                                    const gchar *pin,
+                                    const guint8 *aid,
+                                    gsize        aid_len,
+                                    GError     **error)
+{
+    guint8          *buffer = NULL;
+    gsize            len = 0;
+    SamsungSitStatus status;
+
+    g_return_val_if_fail (pin != NULL, NULL);
+
+    status = samsung_sit_build_verify_sim_pin1 (token, pin, aid, aid_len, &buffer, &len);
+    return finish_build (status, buffer, len, error);
+}
+
 gboolean
 mm_sit_message_parse_facility_lock (const MMSitMessage *message,
                                     gboolean           *out_locked,

@@ -64,6 +64,7 @@ typedef enum {
     MM_SIT_MESSAGE_IMS_SMS_ACK                = 0x0d1d,
     MM_SIT_MESSAGE_IMS_NEW_SMS                = 0x0d1e,
     MM_SIT_MESSAGE_GET_SIM_STATUS             = 0x0200,
+    MM_SIT_MESSAGE_SIM_VERIFY_PIN1            = 0x0201,
     MM_SIT_MESSAGE_SIM_IO                     = 0x0208,
     MM_SIT_MESSAGE_GET_FACILITY_LOCK          = 0x0209,
     MM_SIT_MESSAGE_SIM_STATUS_CHANGED         = 0x0210,
@@ -210,6 +211,9 @@ typedef enum {
  * the corpus; 0x03 is the SIM PIN ("SC"), and 0x10 was queried alongside it but
  * always answered unlocked, so which facility it is has not been pinned down. */
 #define MM_SIT_FACILITY_SIM_PIN 0x03
+
+/* RCM result code for a wrong SIM PIN (Android RIL PASSWORD_INCORRECT). */
+#define MM_SIT_ERROR_PASSWORD_INCORRECT 3
 
 /* Values of an application's state byte (the RIL AppState enum). */
 typedef enum {
@@ -782,6 +786,15 @@ gboolean mm_sit_message_parse_software_version        (const MMSitMessage    *me
                                                        GError               **error);
 gboolean mm_sit_message_parse_sim_status              (const MMSitMessage    *message,
                                                        MMSitSimStatus        *out_status,
+                                                       GError               **error);
+/* Verify the physical/USIM PIN1 over SIT (0x0201). 'aid' is the application's
+ * AID from GET_SIM_STATUS (at most 16 bytes, zero-padded on the wire). The
+ * returned frame contains the PIN: never log its payload. A rejected PIN comes
+ * back as CP status 3 (RIL PASSWORD_INCORRECT); nothing retries automatically. */
+GByteArray *mm_sit_request_new_verify_sim_pin1        (guint16                token,
+                                                       const gchar           *pin,
+                                                       const guint8          *aid,
+                                                       gsize                  aid_len,
                                                        GError               **error);
 /* One elementary-file access. 'aid' selects the application and may be NULL:
  * the CP resolves the file without it, but rild always sends it. */

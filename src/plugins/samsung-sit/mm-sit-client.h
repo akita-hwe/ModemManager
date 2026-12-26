@@ -226,6 +226,20 @@ gboolean mm_sit_client_get_facility_lock_finish (MMSitClient        *self,
                                                  gboolean           *out_locked,
                                                  GError            **error);
 
+/* Verify SIM PIN1 over SIT (0x0201). 'aid' is the application AID from
+ * GET_SIM_STATUS. A rejected PIN is reported as a mobile-equipment
+ * INCORRECT_PASSWORD error and is never retried here. */
+void     mm_sit_client_verify_sim_pin1        (MMSitClient        *self,
+                                               const gchar        *pin,
+                                               const guint8       *aid,
+                                               gsize               aid_len,
+                                               GCancellable       *cancellable,
+                                               GAsyncReadyCallback callback,
+                                               gpointer            user_data);
+gboolean mm_sit_client_verify_sim_pin1_finish (MMSitClient        *self,
+                                               GAsyncResult       *res,
+                                               GError            **error);
+
 /* The radio generations the CP may use. Persisted by the CP across our
  * restarts, so the current value has to be read back. */
 void     mm_sit_client_get_allowed_network_types        (MMSitClient        *self,

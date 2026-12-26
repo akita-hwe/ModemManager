@@ -734,6 +734,138 @@ mm_sim_samsung_sit_new (MMBaseModem         *modem,
                                 NULL);
 }
 
+/*****************************************************************************/
+/* SEND PIN1 (SIT SIM_VERIFY_PIN1, 0x0201)
+ *
+ * The generic SIM path sends AT+CPIN, but this plugin has no AT port (the CP
+ * exposes only SIT). Send SIT 0x0201 with the USIM application's AID and the
+ * PIN. The core (mm-base-sim.c) re-reads the lock state after send_pin
+ * succeeds, so the modem leaves LOCKED on its own. A rejected PIN is reported
+ * as INCORRECT_PASSWORD; nothing retries it, and the PIN is never logged.
+ */
+
+typedef struct {
+    gchar *pin;
+} SendPinContext;
+
+static void
+send_pin_context_free (gpointer data)
+{
+    SendPinContext *ctx = data;
+
+    if (ctx->pin) {
+        memset (ctx->pin, 0, strlen (ctx->pin));
+        g_free (ctx->pin);
+    }
+    g_free (ctx);
+}
+
+static gboolean
+send_pin_finish (MMBaseSim     *self,
+                 GAsyncResult  *res,
+                 GError       **error)
+{
+    return g_task_propagate_boolean (G_TASK (res), error);
+}
+
+static void
+send_pin_verified_ready (MMSitClient  *client,
+                         GAsyncResult *res,
+                         GTask        *task)
+{
+    g_autoptr(GError) error = NULL;
+
+    if (!mm_sit_client_verify_sim_pin1_finish (client, res, &error))
+        g_task_return_error (task, g_steal_pointer (&error));
+    else
+        g_task_return_boolean (task, TRUE);
+    g_object_unref (task);
+}
+
+static void
+send_pin_status_ready (MMSitClient  *client,
+                       GAsyncResult *res,
+                       GTask        *task)
+{
+    MMSitSimStatus  status;
+    SendPinContext *ctx = g_task_get_task_data (task);
+    const MMSitSimApp *app = NULL;
+    g_autoptr(GError) error = NULL;
+    guint i;
+
+    if (!mm_sit_client_get_sim_status_finish (client, res, &status, &error)) {
+        g_task_return_error (task, g_steal_pointer (&error));
+        g_object_unref (task);
+        return;
+    }
+
+    if (!status.card_state || !status.app_count) {
+        g_task_return_new_error (task, MM_MOBILE_EQUIPMENT_ERROR,
+                                 MM_MOBILE_EQUIPMENT_ERROR_SIM_NOT_INSERTED,
+                                 "SIM card is not inserted");
+        g_object_unref (task);
+        return;
+    }
+
+    /* Prefer the USIM application (RIL AppType 2), as Android's SIM verify does. */
+    for (i = 0; i < status.app_count; i++) {
+        if (status.apps[i].app_type == 2) {
+            app = &status.apps[i];
+            break;
+        }
+    }
+    if (!app)
+        app = &status.apps[0];
+
+    if (!app->aid_len || app->aid_len > MM_SIT_MAX_AID_LENGTH) {
+        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
+                                 "SIM application has no usable AID");
+        g_object_unref (task);
+        return;
+    }
+
+    /* Already unlocked (e.g. a second SendPin call): nothing to send. */
+    if (app->app_state == MM_SIT_APP_STATE_READY ||
+        app->pin1_state == MM_SIT_PIN_STATE_DISABLED ||
+        app->pin1_state == MM_SIT_PIN_STATE_ENABLED_VERIFIED) {
+        g_task_return_boolean (task, TRUE);
+        g_object_unref (task);
+        return;
+    }
+
+    mm_sit_client_verify_sim_pin1 (client, ctx->pin, app->aid, app->aid_len,
+                                   NULL, (GAsyncReadyCallback) send_pin_verified_ready,
+                                   task);
+}
+
+static void
+send_pin (MMBaseSim         *self,
+          const gchar       *pin,
+          GAsyncReadyCallback callback,
+          gpointer            user_data)
+{
+    MMSitClient    *client;
+    SendPinContext *ctx;
+    GTask          *task;
+    GError         *error = NULL;
+
+    task = g_task_new (self, NULL, callback, user_data);
+    client = peek_client (self, &error);
+    if (!client) {
+        g_task_return_error (task, error);
+        g_object_unref (task);
+        return;
+    }
+
+    ctx = g_new0 (SendPinContext, 1);
+    ctx->pin = g_strdup (pin);
+    g_task_set_task_data (task, ctx, send_pin_context_free);
+
+    mm_sit_client_get_sim_status (client, NULL,
+                                  (GAsyncReadyCallback) send_pin_status_ready,
+                                  task);
+}
+
 static void
 mm_sim_samsung_sit_init (MMSimSamsungSit *self)
 {
@@ -744,6 +876,8 @@ mm_sim_samsung_sit_class_init (MMSimSamsungSitClass *klass)
 {
     MMBaseSimClass *base_sim_class = MM_BASE_SIM_CLASS (klass);
 
+    base_sim_class->send_pin = send_pin;
+    base_sim_class->send_pin_finish = send_pin_finish;
     base_sim_class->load_sim_identifier = load_sim_identifier;
     base_sim_class->load_sim_identifier_finish = load_sim_identifier_finish;
     base_sim_class->load_imsi = load_imsi;

@@ -4,6 +4,10 @@
 #include <string.h>
 #include <sys/utsname.h>
 
+#include <ModemManager.h>
+#define _LIBMM_INSIDE_MM
+#include <libmm-glib.h>
+
 #include "mm-log-object.h"
 #include "mm-sit-client.h"
 #include "mm-sit-cp.h"
@@ -3294,6 +3298,71 @@ mm_sit_client_get_facility_lock_finish (MMSitClient  *self,
     }
     *out_locked = locked;
     return TRUE;
+}
+
+static void
+verify_sim_pin1_ready (MMSitClient  *self,
+                       GAsyncResult *res,
+                       GTask        *task)
+{
+    g_autoptr(MMSitMessage) response = NULL;
+    GError                 *error = NULL;
+
+    response = mm_sit_client_command_finish (self, res, &error);
+    if (response && message_check_success (response, &error))
+        g_task_return_boolean (task, TRUE);
+    else {
+        if (response && response->has_status &&
+            response->status == MM_SIT_ERROR_PASSWORD_INCORRECT) {
+            g_clear_error (&error);
+            g_set_error_literal (&error, MM_MOBILE_EQUIPMENT_ERROR,
+                                 MM_MOBILE_EQUIPMENT_ERROR_INCORRECT_PASSWORD,
+                                 "SIM PIN rejected by the modem");
+        }
+        g_task_return_error (task, error);
+    }
+    g_object_unref (task);
+}
+
+void
+mm_sit_client_verify_sim_pin1 (MMSitClient        *self,
+                               const gchar        *pin,
+                               const guint8       *aid,
+                               gsize               aid_len,
+                               GCancellable       *cancellable,
+                               GAsyncReadyCallback callback,
+                               gpointer            user_data)
+{
+    g_autoptr(GByteArray) request = NULL;
+    GError               *error = NULL;
+    GTask                *task;
+
+    /* The request frame carries the PIN. Build it here and hand it straight to
+     * the port; nothing logs payloads and the frame is freed after the call. */
+    request = mm_sit_request_new_verify_sim_pin1 (mm_sit_client_next_token (self),
+                                                  pin, aid, aid_len, &error);
+    if (!request) {
+        if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT)) {
+            g_clear_error (&error);
+            g_set_error_literal (&error, MM_CORE_ERROR, MM_CORE_ERROR_INVALID_ARGS,
+                                 "invalid SIM PIN (must be 4-8 digits) or SIM AID");
+        }
+        g_task_report_error (self, callback, user_data,
+                             mm_sit_client_verify_sim_pin1, error);
+        return;
+    }
+    task = g_task_new (self, cancellable, callback, user_data);
+    mm_sit_client_command (self, request, 10, cancellable,
+                           (GAsyncReadyCallback) verify_sim_pin1_ready, task);
+}
+
+gboolean
+mm_sit_client_verify_sim_pin1_finish (MMSitClient  *self,
+                                      GAsyncResult *res,
+                                      GError      **error)
+{
+    g_return_val_if_fail (MM_IS_SIT_CLIENT (self), FALSE);
+    return g_task_propagate_boolean (G_TASK (res), error);
 }
 
 static void
