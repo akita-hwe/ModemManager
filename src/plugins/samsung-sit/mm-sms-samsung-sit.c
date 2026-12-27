@@ -180,18 +180,25 @@ sms_send (MMBaseSms          *self,
 
     ctx = g_slice_new0 (SendContext);
     ctx->client = client;
-    /* IMS carries messages on LTE and 5G; everything older uses the CS group.
-     * The access technology lives on the modem's D-Bus skeleton -- the modem
-     * object itself is not an MmGdbusModem, and casting it to one silently
-     * yielded no technologies at all, so every send guessed the CS group. */
+    /* IMS carries messages on LTE and 5G only once IMS is actually registered;
+     * everything else (including LTE without VoLTE/CS fallback) uses the
+     * classic CS group, which the network still delivers.  The access
+     * technology lives on the modem's D-Bus skeleton -- the modem object
+     * itself is not an MmGdbusModem, and casting it to one silently yielded no
+     * technologies at all, so every send guessed the CS group. */
     {
         MmGdbusModem *skeleton = NULL;
+        MMSitIms     *ims = NULL;
 
+        if (MM_IS_BROADBAND_MODEM_SAMSUNG_SIT (priv->modem))
+            ims = mm_broadband_modem_samsung_sit_peek_ims (MM_BROADBAND_MODEM_SAMSUNG_SIT (priv->modem));
         g_object_get (priv->modem, MM_IFACE_MODEM_DBUS_SKELETON, &skeleton, NULL);
         if (skeleton) {
-            ctx->over_ims = !!(mm_gdbus_modem_get_access_technologies (skeleton) &
-                               (MM_MODEM_ACCESS_TECHNOLOGY_LTE | MM_MODEM_ACCESS_TECHNOLOGY_5GNR));
+            gboolean lte_or_5g = !!(mm_gdbus_modem_get_access_technologies (skeleton) &
+                                    (MM_MODEM_ACCESS_TECHNOLOGY_LTE |
+                                     MM_MODEM_ACCESS_TECHNOLOGY_5GNR));
             g_object_unref (skeleton);
+            ctx->over_ims = lte_or_5g && ims && mm_sit_ims_is_registered (ims);
         }
         mm_obj_dbg (self, "sending over %s", ctx->over_ims ? "IMS" : "the CS group");
     }
